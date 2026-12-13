@@ -12,10 +12,9 @@ The check that actually matters for this project:
 
   CHECK 2 (informational). Federated accuracy vs CENTRALIZED accuracy, with
   the brief's +/-0.5 pp tolerance printed. On non-IID data this gap is
-  expected and large: clients here hold two digit classes each, so they have
-  never seen most of the digits. It is the cost of federation, not a bug, and
-  it is exactly what the "Our extension" section measures. It does not decide
-  PASS/FAIL.
+  expected: clients here hold five digit classes each, so they have never seen
+  the other five. It is the cost of federation, not a bug, and it is exactly
+  what the "Our extension" section measures. It does not decide PASS/FAIL.
 
 Run it inside the cluster (mpirun must exist):
     make test
@@ -38,8 +37,9 @@ import fl_common as fl  # noqa: E402
 
 # Deliberately small: a correctness check should finish in seconds, not be the
 # benchmark. The algorithm is the same as the full run.
-CFG = dict(subset=8000, test_subset=2000, clients=4, rounds=5,
-           classes_per_client=2, participation=0.8, local_epochs=2, seed=42)
+CFG = dict(subset=8000, test_subset=2000, clients=5, rounds=5,
+           classes_per_client=5, participation=0.8, local_epochs=2, seed=42,
+           mu=0.0)
 
 ATOL = 1e-6          # weights: they should match far tighter than this
 ACC_TOL_PP = 0.5     # accuracy tolerance in percentage points
@@ -67,7 +67,7 @@ def main():
     common = ["--subset", str(CFG["subset"]), "--test-subset", str(CFG["test_subset"]),
               "--rounds", str(CFG["rounds"]), "--classes-per-client", str(CFG["classes_per_client"]),
               "--participation", str(CFG["participation"]), "--local-epochs", str(CFG["local_epochs"]),
-              "--seed", str(CFG["seed"]), "--quiet"]
+              "--seed", str(CFG["seed"]), "--mu", str(CFG["mu"]), "--quiet"]
 
     # ---- the serial oracle ------------------------------------------------
     if not run([sys.executable, "src/serial/fedavg_oracle.py", *common,
@@ -101,17 +101,25 @@ def main():
     dist = np.load(REPO / "results" / "correctness_mpi.npz")
     w_o, w_d = oracle["W"][-1], dist["W"][-1]
     acc_o, acc_d = float(oracle["acc"][-1]), float(dist["acc"][-1])
+    # macro F1 over the ten digits, recomputed from the two saved final models
+    _, _, X_te, y_te = fl.load_mnist(subset=1, test_subset=CFG["test_subset"])
+    f1_o = fl.f1_macro(w_o, X_te, y_te)
+    f1_d = fl.f1_macro(w_d, X_te, y_te)
+    f1_diff_pp = abs(f1_o - f1_d) * 100.0
     max_diff = float(np.abs(w_o - w_d).max())
     acc_diff_pp = abs(acc_o - acc_d) * 100.0
     weights_ok = np.allclose(w_o, w_d, atol=ATOL, rtol=0)
     acc_ok = acc_diff_pp <= ACC_TOL_PP
+    f1_ok = f1_diff_pp <= ACC_TOL_PP
 
     print("\n" + "-" * 68)
     print("CHECK 1  distributed vs serial oracle (the gate)")
     print(f"  final accuracy   oracle {acc_o:.4f}   distributed {acc_d:.4f}   "
           f"delta {acc_diff_pp:.4f} pp")
+    print(f"  macro F1         oracle {f1_o:.4f}   distributed {f1_d:.4f}   "
+          f"delta {f1_diff_pp:.4f} pp   (one F1 per digit, averaged)")
     print(f"  max |weight diff| {max_diff:.3e}   (tolerance {ATOL:.0e})")
-    print(f"  -> {'PASS' if (weights_ok and acc_ok) else 'FAIL'}")
+    print(f"  -> {'PASS' if (weights_ok and acc_ok and f1_ok) else 'FAIL'}")
 
     # ---- informational: centralized vs federated --------------------------
     cent_path = REPO / "results" / "correctness_centralized.npz"
@@ -136,8 +144,9 @@ def main():
         print("  -> skipped (centralized baseline did not run)")
 
     print("-" * 68)
-    ok = weights_ok and acc_ok
-    print(f"RESULT: {'PASS' if ok else 'FAIL'}  (check 1; check 2 is reported, not gated)")
+    ok = weights_ok and acc_ok and f1_ok
+    print(f"RESULT: {'PASS' if ok else 'FAIL'}  (check 1, weights + accuracy + macro F1; "
+          f"check 2 is reported, not gated)")
     print("=" * 68)
     return 0 if ok else 1
 
